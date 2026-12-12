@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Static Midnight — a roguelike deckbuilder</title>
+<style>
+ html,body{margin:0;height:100%;background:#05060f;overflow:hidden}
+ #wrap{height:100%;display:flex;align-items:center;justify-content:center}
+ canvas{width:min(100vw,177.78vh);height:min(56.25vw,100vh);display:block;cursor:pointer}
+</style></head><body><div id="wrap"><canvas id="c" width="1280" height="720"></canvas></div>
+<script>
+'use strict';
+// STATIC MIDNIGHT — you are the last midnight radio host. Tune the dial, play cards
+// on your frequency for RESONANCE, and keep the signal alive until dawn.
+// Original game: idea, names, art and sound written for this entry.
+const cv=document.getElementById('c'),x=cv.getContext('2d');
+const W=1280,H=720;
+const BANDS=[{name:'LOW',freq:'88.1',col:'#ffb340'},{name:'MID',freq:'99.9',col:'#39e6d8'},{name:'HIGH',freq:'107.7',col:'#ff4fd8'}];
+// ---------- seeded rng ----------
+let seed=(parseInt(new URLSearchParams(location.search).get('seed')||'0',10)||((Math.random()*1e9)|0))>>>0;
+function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}
+function ri(a,b){return a+((rnd()*(b-a+1))|0)}
+function pick(a){return a[(rnd()*a.length)|0]}
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=(rnd()*(i+1))|0;[a[i],a[j]]=[a[j],a[i]]}return a}
+// ---------- cards ----------
+// band: 0 low 1 mid 2 high. fx keys: dmg,blk,draw,en,weak,vuln,heal,all,exh(self exhaust),str
+const CARDS={
+ ping:{n:'Carrier Ping',cost:1,band:1,rar:0,fx:{dmg:7},t:'Deal 7.'},
+ hum:{n:'Low Hum',cost:1,band:0,rar:0,fx:{blk:8},t:'Gain 8 shield.'},
+ screech:{n:'Feedback Screech',cost:1,band:2,rar:0,fx:{dmg:5,weak:2},t:'Deal 5. Weak 2.'},
+ request:{n:'Caller Request',cost:0,band:1,rar:0,fx:{draw:2},t:'Draw 2.'},
+ bassline:{n:'Bassline Drop',cost:2,band:0,rar:1,fx:{dmg:15},t:'Deal 15.'},
+ deadbolt:{n:'Dead-Air Bolt',cost:1,band:0,rar:1,fx:{blk:6,dmg:4},t:'Gain 6 shield. Deal 4.'},
+ jingle:{n:'Station Jingle',cost:1,band:1,rar:1,fx:{en:2,exh:1},t:'Gain 2 signal. Exhaust.'},
+ anthem:{n:'Midnight Anthem',cost:2,band:1,rar:2,fx:{dmg:10,all:1,draw:1},t:'Deal 10 to ALL. Draw 1.'},
+ overdrive:{n:'Overdrive Tube',cost:1,band:2,rar:1,fx:{str:2,exh:1},t:'+2 Power. Exhaust.'},
+ lullaby:{n:'Static Lullaby',cost:1,band:0,rar:1,fx:{heal:5,blk:4},t:'Heal 5. Gain 4 shield.'},
+ pirate:{n:'Pirate Broadcast',cost:0,band:2,rar:1,fx:{dmg:4,draw:1},t:'Deal 4. Draw 1.'},
+ encore:{n:'Encore Static',cost:2,band:2,rar:2,fx:{dmg:9,vuln:3},t:'Deal 9. Vulnerable 3.'},
+ weather:{n:'Weather Report',cost:1,band:1,rar:1,fx:{blk:5,draw:1},t:'Gain 5 shield. Draw 1.'},
+ dedication:{n:'Dedication',cost:1,band:1,rar:0,fx:{dmg:6,blk:4},t:'Deal 6. Gain 4 shield.'},
+ subwoofer:{n:'Subwoofer Sermon',cost:3,band:0,rar:2,fx:{dmg:24},t:'Deal 24.'},
+ signoff:{n:'Sign-Off',cost:2,band:2,rar:2,fx:{dmg:18,exh:1},t:'Deal 18. Exhaust.'},
+ newsflash:{n:'News Flash',cost:1,band:2,rar:0,fx:{dmg:4,draw:1},t:'Deal 4. Draw 1.'},
+ slowjam:{n:'Slow Jam',cost:2,band:0,rar:1,fx:{blk:14},t:'Gain 14 shield.'},
+};
+const RELICS=[
+ {id:'antenna',n:'Copper Antenna',t:'Start each fight with 6 shield.'},
+ {id:'tube',n:'Warm Tube',t:'+1 signal on turn 1.'},
+ {id:'tape',n:'Mixtape',t:'Draw +1 card each turn.'},
+ {id:'dial',n:'Brass Dial',t:'Tuning is free, unlimited.'},
+ {id:'battery',n:'Car Battery',t:'Heal 4 after each fight.'},
+ {id:'poster',n:'Tour Poster',t:'+12 max integrity, heal 12.'},
+];
+const FOES={
+ hound:{n:'Static Hound',hp:34,col:'#8f7bff',kind:'hound'},
+ deadair:{n:'Dead Air',hp:44,col:'#5b6b8c',kind:'blob'},
+ wraith:{n:'Feedback Wraith',hp:38,col:'#ff4fd8',kind:'wraith'},
+ pirate:{n:'Pirate Ghost',hp:52,col:'#39e6d8',kind:'ghost'},
+ jamming:{n:'Jamming Tower',hp:70,col:'#ffb340',kind:'tower'},
+ boss:{n:'THE DAWN STATIC',hp:150,col:'#ff5470',kind:'boss'},
+};
+// ---------- state ----------
+let S=null;
+function newRun(){
+ S={screen:'title',hp:72,maxhp:72,gold:60,floor:0,band:1,deck:[],relics:[],map:[],node:null,
+    combat:null,reward:null,msg:'',t:0,shake:0,floaters:[],log:[],won:false,seed0:seed};
+ ['ping','ping','ping','ping','hum','hum','hum','hum','screech','request','dedication','newsflash']
+   .forEach(id=>S.deck.push(id));
+ buildMap();
+}
+function buildMap(){
+ S.map=[];const types=['fight','fight','event','fight','elite','rest','fight','shop','boss'];
+ for(let r=0;r<9;r++){
+  const cols=r===8?1:ri(2,3),row=[];
+  for(let i=0;i<cols;i++){
+   let ty=types[r];
+   if(r>0&&r<8&&rnd()<0.35)ty=pick(['fight','fight','event','rest','shop','elite']);
+   if(r===5)ty=i===0?'rest':ty;
+   row.push({r,i,x:640+(i-(cols-1)/2)*270,y:648-r*57,ty,done:false,next:[]});
+  }
+  S.map.push(row);
+ }
+ for(let r=0;r<8;r++)for(const n of S.map[r]){
+  const nx=S.map[r+1];const near=nx.filter(m=>Math.abs(m.x-n.x)<340);
+  n.next=(near.length?near:nx).map(m=>m.i);
+  if(!n.next.length)n.next=[0];
+ }
+}
+function hasRelic(id){return S.relics.some(r=>r.id===id)}
+// ---------- combat ----------
+function startCombat(kind){
+ const f=FOES[kind],scale=kind==='boss'?1:1+S.floor*0.07;
+ const foes=[mkFoe(kind,scale)];
+ if(kind!=='boss'&&S.floor>=2&&rnd()<0.55)foes.push(mkFoe(pick(['hound','deadair','wraith']),scale*0.8));
+ S.combat={foes,draw:shuffle(S.deck.slice()),hand:[],discard:[],exhaust:[],energy:3,block:hasRelic('antenna')?6:0,
+   str:0,turn:1,tuned:false,target:0,kind,over:false};
+ S.screen='combat';S.msg='';
+ drawCards(5+(hasRelic('tape')?1:0));
+ if(hasRelic('tube'))S.combat.energy+=1;
+ foes.forEach(planIntent);
+ log('On air: '+foes.map(f=>f.n).join(' + '));
+}
+function mkFoe(kind,scale){const f=FOES[kind];const hp=Math.round(f.hp*scale);
+ return{n:f.n,kind,col:f.col,hp,maxhp:hp,block:0,weak:0,vuln:0,str:0,intent:null,hit:0}}
+function planIntent(f){
+ const boss=f.kind==='boss';
+ const roll=rnd();
+ if(roll<0.55)f.intent={ty:'atk',v:ri(boss?12:6,boss?18:12)+f.str};
+ else if(roll<0.75)f.intent={ty:'buff',v:2};
+ else if(roll<0.9)f.intent={ty:'block',v:ri(6,12)};
+ else f.intent={ty:'drain',v:ri(4,8)};
+}
+function drawCards(n){const c=S.combat;
+ for(let i=0;i<n;i++){
+  if(!c.draw.length){c.draw=shuffle(c.discard);c.discard=[]}
+  if(c.draw.length&&c.hand.length<10)c.hand.push(c.draw.pop());
+ }}
+function log(m){S.log.push(m);if(S.log.length>4)S.log.shift()}
+function floater(txt,px,py,col){S.floaters.push({txt,x:px,y:py,col:col||'#fff',life:1})}
+function playCard(idx){
+ const c=S.combat;if(!c||c.over)return;
+ const id=c.hand[idx],card=CARDS[id];
+ if(card.cost>c.energy){S.msg='Not enough signal.';beep(140,0.08,'square');return}
+ c.energy-=card.cost;c.hand.splice(idx,1);
+ const resonant=card.band===S.band;
+ const mult=resonant?1.5:1;
+ if(!resonant){hurtPlayer(1,true);floater('STATIC −1',180,300,'#ff8a8a')}
+ else floater('RESONANCE!',180,300,BANDS[S.band].col);
+ const fx=card.fx;
+ const targets=fx.all?c.foes.filter(f=>f.hp>0):[c.foes[c.target]&&c.foes[c.target].hp>0?c.foes[c.target]:c.foes.find(f=>f.hp>0)];
+ if(fx.dmg)for(const f of targets)if(f)damageFoe(f,Math.round((fx.dmg+c.str)*mult));
+ if(fx.blk)c.block+=Math.round(fx.blk*mult);
+ if(fx.heal)S.hp=Math.min(S.maxhp,S.hp+Math.round(fx.heal*mult));
+ if(fx.draw)drawCards(fx.draw+(resonant?1:0));
+ if(fx.en)c.energy+=fx.en;
+ if(fx.str)c.str+=fx.str;
+ if(fx.weak)for(const f of targets)if(f)f.weak+=fx.weak;
+ if(fx.vuln)for(const f of targets)if(f)f.vuln+=fx.vuln;
+ (fx.exh?c.exhaust:c.discard).push(id);
+ beep(resonant?660+card.band*160:220,0.12,'sine');
+ log(card.n+(resonant?' — resonant!':' — off-band static'));
+ checkCombatEnd();
+}
+function damageFoe(f,v){
+ if(f.vuln>0)v=Math.round(v*1.5);
+ const blocked=Math.min(f.block,v);f.block-=blocked;v-=blocked;
+ f.hp-=v;f.hit=1;S.shake=Math.max(S.shake,4);
+ const i=S.combat.foes.indexOf(f);
+ floater('−'+v,foeX(i),210,'#ffd166');
+ if(f.hp<=0){f.hp=0;log(f.n+' fades to silence.')}
+}
+function hurtPlayer(v,ignoreBlock){
+ const c=S.combat;
+ if(c&&!ignoreBlock){const b=Math.min(c.block,v);c.block-=b;v-=b}
+ S.hp-=v;S.shake=Math.max(S.shake,6);
+ if(v>0)floater('−'+v,180,250,'#ff5470');
+ if(S.hp<=0){S.hp=0;S.screen='end';S.won=false;beep(90,0.6,'sawtooth')}
+}
+function foeX(i){const n=S.combat?S.combat.foes.length:1;return n===1?740:590+i*285}
+function endTurn(){
+ const c=S.combat;if(!c||c.over)return;
+ c.discard.push(...c.hand);c.hand=[];
+ for(const f of c.foes){
+  if(f.hp<=0)continue;
+  const it=f.intent;
+  if(it.ty==='atk'){let v=it.v;if(f.weak>0)v=Math.round(v*0.75);hurtPlayer(v);log(f.n+' hits for '+v+'.')}
+  else if(it.ty==='buff'){f.str+=it.v;log(f.n+' gains power.')}
+  else if(it.ty==='block'){f.block+=it.v;log(f.n+' raises static shield.')}
+  else{hurtPlayer(it.v);f.hp=Math.min(f.maxhp,f.hp+it.v);log(f.n+' drains '+it.v+'.')}
+  if(S.screen!=='combat')return;
+  if(f.weak>0)f.weak--;if(f.vuln>0)f.vuln--;
+  planIntent(f);
+ }
+ c.turn++;c.energy=3;c.block=0;c.tuned=false;
+ drawCards(5+(hasRelic('tape')?1:0));
+ beep(330,0.1,'triangle');
+}
+function checkCombatEnd(){
+ const c=S.combat;
+ if(c.foes.every(f=>f.hp<=0)){
+  c.over=true;
+  if(c.kind==='boss'){S.screen='end';S.won=true;return}
+  if(hasRelic('battery'))S.hp=Math.min(S.maxhp,S.hp+4);
+  const gold=ri(14,26)+(c.kind==='jamming'?25:0);S.gold+=gold;
+  const pool=Object.keys(CARDS).filter(id=>CARDS[id].rar>0);
+  const choices=shuffle(pool.slice()).slice(0,3);
+  const relic=(c.kind==='jamming'&&S.relics.length<RELICS.length)?pick(RELICS.filter(r=>!hasRelic(r.id))):null;
+  S.reward={choices,gold,relic};
+  S.screen='reward';beep(880,0.2,'sine');
+ }
+}
+function tune(dir){
+ const c=S.combat;
+ const nb=Math.max(0,Math.min(2,S.band+dir));
+ if(nb===S.band)return;
+ if(c&&S.screen==='combat'){
+  if(c.tuned&&!hasRelic('dial')){S.msg='Dial already tuned this turn.';return}
+  c.tuned=true;
+ }
+ S.band=nb;S.msg='';beep(440+nb*180,0.09,'sine');
+}
+// ---------- nodes ----------
+function enterNode(n){
+ S.node=n;n.done=true;S.floor=n.r;
+ if(n.ty==='fight')startCombat(pick(['hound','deadair','wraith','pirate']));
+ else if(n.ty==='elite')startCombat('jamming');
+ else if(n.ty==='boss')startCombat('boss');
+ else if(n.ty==='rest')S.screen='rest';
+ else if(n.ty==='shop')S.screen='shop';
+ else S.screen='event';
+}
+function afterNode(){S.screen='map';S.combat=null;S.reward=null}
+// ---------- audio ----------
+let AC=null;
+function beep(f,d,type){try{
+ AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+ const o=AC.createOscillator(),g=AC.createGain();
+ o.type=type||'sine';o.frequency.value=f;
+ g.gain.setValueAtTime(0.06,AC.currentTime);
+ g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+d);
+ o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+d);
+}catch(e){}}
+// ---------- drawing helpers ----------
+let buttons=[];
+function rr(px,py,w,h,r){x.beginPath();x.moveTo(px+r,py);x.arcTo(px+w,py,px+w,py+h,r);x.arcTo(px+w,py+h,px,py+h,r);x.arcTo(px,py+h,px,py,r);x.arcTo(px,py,px+w,py,r);x.closePath()}
+function txt(s,px,py,size,col,align,bold){x.fillStyle=col||'#e8ecff';x.font=(bold?'700 ':'')+size+'px Georgia,serif';x.textAlign=align||'left';x.textBaseline='middle';x.fillText(s,px,py)}
+function btn(px,py,w,h,label,fn,col){buttons.push({x:px,y:py,w,h,fn});
+ x.fillStyle='rgba(10,14,38,0.92)';rr(px,py,w,h,12);x.fill();
+ x.strokeStyle=col||'#39e6d8';x.lineWidth=2;rr(px,py,w,h,12);x.stroke();
+ txt(label,px+w/2,py+h/2,19,col||'#e8ecff','center',true)}
+function wrap(s,px,py,w,size,col,lh){x.font=size+'px Georgia,serif';const words=s.split(' ');let line='',yy=py;
+ for(const wd of words){if(x.measureText(line+' '+wd).width>w){txt(line,px,yy,size,col,'center');line=wd;yy+=lh}else line=line?line+' '+wd:wd}
+ if(line)txt(line,px,yy,size,col,'center');return yy}
+function bg(){
+ const g=x.createLinearGradient(0,0,0,H);g.addColorStop(0,'#070a24');g.addColorStop(0.6,'#101038');g.addColorStop(1,'#1b0f33');
+ x.fillStyle=g;x.fillRect(0,0,W,H);
+ // stars
+ x.fillStyle='rgba(255,255,255,0.75)';
+ for(let i=0;i<130;i++){const sx=(i*197)%W,sy=(i*89)%420;x.globalAlpha=0.25+((i*37)%60)/100;x.fillRect(sx,sy,2,2)}
+ x.globalAlpha=1;
+ // moon
+ x.fillStyle='#f4ead0';x.beginPath();x.arc(1120,86,44,0,7);x.fill();
+ x.fillStyle='#101038';x.beginPath();x.arc(1102,74,40,0,7);x.fill();
+ // skyline + radio tower (left)
+ x.fillStyle='#0a0d26';
+ const hs=[90,140,70,170,110,60,150,95,130,75,160,100];
+ hs.forEach((h,i)=>x.fillRect(i*112,H-120-h,96,h+120));
+ x.fillStyle='rgba(255,210,120,0.85)';
+ for(let i=0;i<90;i++)x.fillRect((i*149)%W,H-90-((i*61)%190),5,7);
+ x.strokeStyle='#39e6d8';x.lineWidth=3;
+ x.beginPath();x.moveTo(120,470);x.lineTo(168,180);x.lineTo(216,470);x.moveTo(138,380);x.lineTo(198,380);x.moveTo(150,290);x.lineTo(186,290);x.stroke();
+ const pulse=0.5+0.5*Math.sin(S.t*3);
+ x.fillStyle=BANDS[S.band].col;x.beginPath();x.arc(168,168,9+4*pulse,0,7);x.fill();
+ x.strokeStyle=BANDS[S.band].col;x.globalAlpha=0.5;
+ for(let i=1;i<4;i++){x.beginPath();x.arc(168,168,26*i+8*pulse,0,7);x.stroke()}
+ x.globalAlpha=1;
+ // diagonal waveform foreground — the locked layout axis
+ x.lineWidth=4;
+ for(let k=0;k<3;k++){
+  x.strokeStyle=BANDS[k].col;x.globalAlpha=k===S.band?0.95:0.28;
+  x.beginPath();
+  for(let px=0;px<=W;px+=8){
+   const py=600-px*0.16+Math.sin(px*0.022+S.t*(2+k)+k*2)*(16+22*Math.sin(px*0.004+S.t));
+   px===0?x.moveTo(px,py):x.lineTo(px,py);
+  }
+  x.stroke();
+ }
+ x.globalAlpha=1;
+}
+function drawDial(){
+ // vertical tuning dial, right edge — locked layout axis
+ const dx=1186,dy=190,dh=330;
+ x.fillStyle='rgba(8,10,30,0.9)';rr(dx-42,dy-58,84,dh+120,18);x.fill();
+ x.strokeStyle='#3d4a8a';x.lineWidth=2;rr(dx-42,dy-58,84,dh+120,18);x.stroke();
+ txt('TUNE',dx,dy-38,15,'#9fb4ff','center',true);
+ BANDS.forEach((b,i)=>{
+  const by=dy+dh-(i/2)*dh;
+  x.strokeStyle=b.col;x.lineWidth=i===S.band?5:2;
+  x.beginPath();x.moveTo(dx-28,by);x.lineTo(dx+28,by);x.stroke();
+  txt(b.freq,dx,by-20,16,b.col,'center',i===S.band);
+  txt(b.name,dx,by+18,12,b.col,'center',i===S.band);
+ });
+ const ny=dy+dh-(S.band/2)*dh;
+ x.fillStyle=BANDS[S.band].col;
+ x.beginPath();x.moveTo(dx-40,ny);x.lineTo(dx-24,ny-10);x.lineTo(dx-24,ny+10);x.closePath();x.fill();
+ btn(dx-36,dy+dh+34,72,36,'▲',()=>tune(1),BANDS[2].col);
+ btn(dx-36,dy-96,72,36,'▼',()=>tune(-1),BANDS[0].col);
+}
+function drawHUD(){
+ x.fillStyle='rgba(8,10,30,0.88)';rr(18,16,430,86,14);x.fill();
+ x.strokeStyle='#3d4a8a';rr(18,16,430,86,14);x.stroke();
+ txt('STATIC MIDNIGHT',36,40,24,'#fff','left',true);
+ txt('♥ '+S.hp+'/'+S.maxhp+'   ◉ '+S.gold+' coins   floor '+(S.floor+1)+'/9   deck '+S.deck.length,36,74,18,'#ffd166');
+ S.relics.forEach((r,i)=>{txt('✦',470+i*30,40,20,'#ffb340','center')});
+ if(S.msg)txt(S.msg,640,34,19,'#ff8a8a','center',true);
+}
+function drawCard(id,px,py,w,h,fn,dim){
+ const card=CARDS[id],b=BANDS[card.band];
+ buttons.push({x:px,y:py,w,h,fn});
+ x.save();if(dim)x.globalAlpha=0.55;
+ x.fillStyle='#12163a';rr(px,py,w,h,14);x.fill();
+ x.strokeStyle=b.col;x.lineWidth=card.band===S.band?5:2;rr(px,py,w,h,14);x.stroke();
+ x.fillStyle=b.col;rr(px,py,w,34,14);x.fill();x.fillRect(px,py+20,w,14);
+ txt(card.n,px+w/2,py+18,15,'#0a0d26','center',true);
+ x.fillStyle='#0a0d26';x.beginPath();x.arc(px+22,py+58,17,0,7);x.fill();
+ x.strokeStyle='#ffd166';x.lineWidth=3;x.beginPath();x.arc(px+22,py+58,17,0,7);x.stroke();
+ txt(String(card.cost),px+22,py+59,20,'#ffd166','center',true);
+ txt(b.freq+' '+b.name,px+w-8,py+58,14,b.col,'right',true);
+ // mini waveform art
+ x.strokeStyle=b.col;x.lineWidth=3;x.beginPath();
+ for(let i=0;i<=w-24;i+=4){const yy=py+h*0.52+Math.sin(i*0.16+card.band*2)*16;i===0?x.moveTo(px+12+i,yy):x.lineTo(px+12+i,yy)}
+ x.stroke();
+ wrap(card.t,px+w/2,py+h-52,w-20,15,'#e8ecff',19);
+ if(card.band===S.band)txt('RESONANT',px+w/2,py+h-16,13,b.col,'center',true);
+ x.restore();
+}
+function drawFoe(f,i){
+ const c=S.combat,fx=foeX(i),fy=330,big=f.kind==='boss'?1.5:1;
+ x.save();x.translate(fx+(f.hit>0?(rnd()-0.5)*10:0),fy);
+ x.fillStyle=f.col;x.globalAlpha=f.hp>0?0.92:0.15;
+ if(f.kind==='hound'){x.beginPath();x.ellipse(0,20,86*big,52*big,0,0,7);x.fill();
+  x.beginPath();x.arc(72*big,-26*big,40*big,0,7);x.fill();
+  x.beginPath();x.moveTo(48*big,-58*big);x.lineTo(62*big,-102*big);x.lineTo(84*big,-60*big);x.fill();
+  x.fillRect(-70*big,58*big,16,52);x.fillRect(40*big,58*big,16,52);}
+ else if(f.kind==='tower'||f.kind==='boss'){x.beginPath();x.moveTo(-58*big,110*big);x.lineTo(0,-120*big);x.lineTo(58*big,110*big);x.closePath();x.fill();
+  if(f.kind==='boss'){x.strokeStyle='#ffd166';x.lineWidth=6;for(let k=0;k<9;k++){const a=Math.PI*(0.08+k*0.105);x.beginPath();x.moveTo(Math.cos(a)*86*big,-40*big-Math.sin(a)*86*big);x.lineTo(Math.cos(a)*118*big,-40*big-Math.sin(a)*118*big);x.stroke()}}
+  x.strokeStyle='#0a0d26';x.lineWidth=5;x.beginPath();x.moveTo(-34*big,30*big);x.lineTo(34*big,30*big);x.moveTo(-20*big,-36*big);x.lineTo(20*big,-36*big);x.stroke();}
+ else{x.beginPath();x.arc(0,0,74*big,Math.PI,0);x.lineTo(74*big,104*big);
+  for(let k=0;k<5;k++)x.lineTo(74*big-(k+0.5)*30*big,78*big),x.lineTo(74*big-(k+1)*30*big,104*big);
+  x.closePath();x.fill();}
+ x.globalAlpha=1;
+ // eyes
+ x.fillStyle='#fff';x.beginPath();x.arc(-24*big,-18*big,13*big,0,7);x.arc(24*big,-18*big,13*big,0,7);x.fill();
+ x.fillStyle='#0a0d26';x.beginPath();x.arc(-24*big,-18*big,6*big,0,7);x.arc(24*big,-18*big,6*big,0,7);x.fill();
+ x.strokeStyle='#0a0d26';x.lineWidth=4;x.beginPath();x.arc(0,26*big,26*big,0.15*Math.PI,0.85*Math.PI);x.stroke();
+ x.restore();
+ if(f.hp<=0)return;
+ txt(f.n,fx,150,21,'#fff','center',true);
+ // intent
+ const it=f.intent;
+ const label=it.ty==='atk'?'⚔ attacks '+it.v:it.ty==='buff'?'▲ power +'+it.v:it.ty==='block'?'🛡 shield '+it.v:'◐ drains '+it.v;
+ x.fillStyle='rgba(60,8,24,0.92)';rr(fx-92,168,184,36,10);x.fill();
+ x.strokeStyle='#ff5470';rr(fx-92,168,184,36,10);x.stroke();
+ txt(label,fx,187,17,'#ffd6dd','center',true);
+ // hp bar
+ x.fillStyle='#2a1030';rr(fx-95,468,190,22,8);x.fill();
+ x.fillStyle='#ff5470';rr(fx-95,468,190*Math.max(0,f.hp/f.maxhp),22,8);x.fill();
+ txt(f.hp+'/'+f.maxhp+(f.block?'  🛡'+f.block:'')+(f.weak?'  weak'+f.weak:'')+(f.vuln?'  vuln'+f.vuln:''),fx,480,15,'#fff','center',true);
+ if(c.target===i){x.strokeStyle='#ffd166';x.lineWidth=3;x.setLineDash([8,6]);rr(fx-108,132,216,372,16);x.stroke();x.setLineDash([])}
+ buttons.push({x:fx-108,y:132,w:216,h:372,fn:()=>{c.target=i;beep(520,0.06)}});
+}
+function drawCombat(){
+ const c=S.combat;
+ // host silhouette left
+ x.fillStyle='#0d1233';x.beginPath();x.arc(178,352,58,0,7);x.fill();
+ x.beginPath();x.ellipse(178,478,86,74,0,Math.PI,0);x.fill();
+ x.strokeStyle=BANDS[S.band].col;x.lineWidth=4;x.beginPath();x.arc(178,352,74,0,7);x.stroke();
+ x.fillStyle='#f2c9a0';x.beginPath();x.arc(178,352,44,0,7);x.fill();
+ x.fillStyle='#0a0d26';x.beginPath();x.arc(162,346,5,0,7);x.arc(194,346,5,0,7);x.fill();
+ x.strokeStyle='#0a0d26';x.lineWidth=3;x.beginPath();x.arc(178,362,16,0.15*Math.PI,0.85*Math.PI);x.stroke();
+ x.fillStyle='#ff4fd8';rr(122,330,20,44,8);x.fill();rr(214,330,20,44,8);x.fill();
+ txt('THE HOST',178,440,17,'#9fb4ff','center',true);
+ txt('🛡 shield '+c.block+(c.str?'   ▲ power +'+c.str:''),178,520,18,'#39e6d8','center',true);
+ c.foes.forEach(drawFoe);
+ // energy + piles
+ txt('SIGNAL',86,560,14,'#9fb4ff','center',true);
+ for(let i=0;i<Math.max(3,c.energy);i++){
+  x.fillStyle=i<c.energy?'#ffd166':'#333a66';x.beginPath();x.arc(52+i*34,592,14,0,7);x.fill();
+  if(i<c.energy)txt('⚡',52+i*34,593,15,'#0a0d26','center',true);
+ }
+ txt('draw '+c.draw.length+' · discard '+c.discard.length,86,632,15,'#9fb4ff','center');
+ txt('turn '+c.turn,86,656,15,'#9fb4ff','center');
+ // hand
+ const n=c.hand.length,cw=158,gap=Math.min(168,760/Math.max(1,n));
+ const startX=640-(n-1)*gap/2-cw/2;
+ c.hand.forEach((id,i)=>drawCard(id,startX+i*gap,500,cw,205,()=>playCard(i),CARDS[id].cost>c.energy));
+ btn(1020,560,140,54,'END TURN ▸',endTurn,'#ffd166');
+ txt('keys 1–9 play · ←/→ tune · E end',1090,640,14,'#9fb4ff','center');
+ x.fillStyle='rgba(8,10,30,0.75)';rr(24,116,330,104,10);x.fill();
+ S.log.forEach((m,i)=>txt(m,36,140+i*24,14,'rgba(200,212,255,0.9)'));
+}
+function drawMap(){
+ txt('TONIGHT’S SCHEDULE — pick your next room',720,58,27,'#fff','center',true);
+ txt('Every road ends at dawn. The boss waits at the top.',720,92,16,'#9fb4ff','center');
+ const icons={fight:'⚔',elite:'☠',rest:'☕',shop:'◉',event:'?',boss:'☀'};
+ const labels={fight:'static fight',elite:'ELITE tower',rest:'coffee break',shop:'record shop',event:'caller',boss:'DAWN STATIC'};
+ const avail=S.node?S.node.next:null;
+ for(let r=0;r<8;r++)for(const n of S.map[r])for(const j of n.next){
+  const m=S.map[r+1][j];x.strokeStyle=n.done?'#39e6d8':'rgba(120,140,220,0.4)';x.lineWidth=n.done?3:2;
+  x.beginPath();x.moveTo(n.x,n.y);x.lineTo(m.x,m.y);x.stroke();}
+ for(const row of S.map)for(const n of row){
+  const can=S.floor===0&&!S.node?n.r===0:(S.node&&n.r===S.node.r+1&&avail.includes(n.i));
+  x.fillStyle=n.done?'#39e6d8':can?'#ffd166':'#232a5e';
+  x.beginPath();x.arc(n.x,n.y,n.ty==='boss'?34:26,0,7);x.fill();
+  x.strokeStyle='#e8ecff';x.lineWidth=can?3:1;x.stroke();
+  txt(icons[n.ty],n.x,n.y+1,n.ty==='boss'?30:22,n.done||can?'#0a0d26':'#c8d4ff','center',true);
+  txt(labels[n.ty],n.x,n.y+44,14,can?'#ffd166':'#9fb4ff','center',can);
+  if(can)buttons.push({x:n.x-40,y:n.y-40,w:80,h:80,fn:()=>enterNode(n)});
+ }
+}
+function panel(title,sub){
+ x.fillStyle='rgba(8,10,30,0.94)';rr(240,120,800,470,22);x.fill();
+ x.strokeStyle='#39e6d8';x.lineWidth=2;rr(240,120,800,470,22);x.stroke();
+ txt(title,640,176,34,'#fff','center',true);
+ if(sub)wrap(sub,640,222,700,18,'#c8d4ff',24);
+}
+function drawReward(){
+ const r=S.reward;
+ panel('THE FREQUENCY CLEARS','Loot: +'+r.gold+' coins.'+(r.relic?' Relic found: '+r.relic.n+' — '+r.relic.t:'')+' Add one card to your deck, or skip.');
+ r.choices.forEach((id,i)=>drawCard(id,330+i*220,290,190,240,()=>{
+  S.deck.push(id);if(r.relic)S.relics.push(r.relic);afterNode();beep(760,0.15)}));
+ btn(560,552,160,44,'SKIP ▸',()=>{if(r.relic)S.relics.push(r.relic);afterNode()},'#9fb4ff');
+}
+function drawRest(){
+ panel('COFFEE BREAK','The studio kettle sings. Choose one:');
+ btn(360,320,240,64,'☕ Heal 22',()=>{S.hp=Math.min(S.maxhp,S.hp+22);afterNode()},'#39e6d8');
+ btn(680,320,240,64,'✦ +10 max, heal 10',()=>{S.maxhp+=10;S.hp+=10;afterNode()},'#ffb340');
+}
+function drawShop(){
+ panel('RECORD SHOP','Coins: '+S.gold+'. Cards cost 45, relics 90. Leave when done.');
+ const pool=shuffle(Object.keys(CARDS).filter(id=>CARDS[id].rar>0).slice()).slice(0,3);
+ if(!S.shopStock)S.shopStock={cards:pool,relic:pick(RELICS.filter(r=>!hasRelic(r.id)))||null};
+ S.shopStock.cards.forEach((id,i)=>{
+  if(!id)return;
+  drawCard(id,300+i*210,280,180,230,()=>{
+   if(S.gold>=45){S.gold-=45;S.deck.push(id);S.shopStock.cards[i]=null;beep(900,0.12)}else S.msg='Not enough coins.'});
+ });
+ const rl=S.shopStock.relic;
+ if(rl)btn(940,330,150,90,'✦ '+rl.n+'\n90 coins',()=>{
+  if(S.gold>=90){S.gold-=90;S.relics.push(rl);S.shopStock.relic=null;beep(990,0.15)}else S.msg='Not enough coins.'},'#ffb340');
+ btn(560,540,160,44,'LEAVE ▸',()=>{S.shopStock=null;afterNode()},'#9fb4ff');
+}
+function drawEvent(){
+ panel('A CALLER AT 3 A.M.','“I can hear tomorrow on your station,” she whispers. “Trade you: a memory for a song.”');
+ btn(330,330,260,64,'Take the memory (+relic, −8 ♥)',()=>{
+  hurtPlayer(8,true);const rl=pick(RELICS.filter(r=>!hasRelic(r.id)));
+  if(rl)S.relics.push(rl);if(S.screen==='event')afterNode()},'#ff4fd8');
+ btn(690,330,260,64,'Play her song (heal 14)',()=>{S.hp=Math.min(S.maxhp,S.hp+14);afterNode()},'#39e6d8');
+}
+function drawTitle(){
+ txt('STATIC',640,190,96,'#39e6d8','center',true);
+ txt('MIDNIGHT',640,286,96,'#ff4fd8','center',true);
+ txt('a roguelike deckbuilder on the last radio station awake',640,352,22,'#e8ecff','center');
+ wrap('Tune the dial to your cards’ frequency for RESONANCE (+50%, draw 1). Off-band cards bite you with static. Climb tonight’s schedule, build your deck, and face THE DAWN STATIC.',640,404,820,19,'#c8d4ff',27);
+ btn(520,500,240,62,'▶  GO ON AIR',()=>{S.screen='map';beep(660,0.2)},'#ffd166');
+ txt('mouse / touch · keys 1–9 play cards · ← → tune dial · E end turn',640,606,16,'#9fb4ff','center');
+}
+function drawEnd(){
+ panel(S.won?'☀ DAWN, AND YOU ARE STILL ON AIR':'📻 THE SIGNAL DIES',
+  S.won?'You outplayed the Dawn Static. The city wakes up humming your frequency. You win!'
+       :'Static swallows the studio at floor '+(S.floor+1)+'. The night keeps your mixtape.');
+ txt('deck '+S.deck.length+' cards · relics '+S.relics.length+' · coins '+S.gold,640,330,20,'#ffd166','center');
+ btn(520,420,240,60,'↻  NEW NIGHT',()=>{seed=(Math.random()*1e9)>>>0;newRun();S.screen='map'},'#ffd166');
+}
+function draw(){
+ buttons=[];
+ x.save();
+ if(S.shake>0){x.translate((rnd()-0.5)*S.shake,(rnd()-0.5)*S.shake);S.shake*=0.85;if(S.shake<0.3)S.shake=0}
+ bg();
+ if(S.screen!=='title')drawHUD();
+ if(S.screen==='title')drawTitle();
+ else if(S.screen==='map')drawMap();
+ else if(S.screen==='combat')drawCombat();
+ else if(S.screen==='reward')drawReward();
+ else if(S.screen==='rest')drawRest();
+ else if(S.screen==='shop')drawShop();
+ else if(S.screen==='event')drawEvent();
+ else if(S.screen==='end')drawEnd();
+ if(S.screen==='combat'||S.screen==='title')drawDial();
+ S.floaters=S.floaters.filter(f=>f.life>0);
+ for(const f of S.floaters){f.y-=0.9;f.life-=0.016;txt(f.txt,f.x,f.y,24,f.col,'center',true)}
+ x.restore();
+}
+// ---------- input ----------
+function pos(e){const r=cv.getBoundingClientRect();
+ return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height}}
+cv.addEventListener('pointerdown',e=>{
+ const p=pos(e);
+ for(let i=buttons.length-1;i>=0;i--){const b=buttons[i];
+  if(p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h){b.fn();return}}
+});
+addEventListener('keydown',e=>{
+ if(S.screen==='title'&&(e.key==='Enter'||e.key===' ')){S.screen='map';return}
+ if(e.key==='ArrowLeft'||e.key==='a')tune(-1);
+ else if(e.key==='ArrowRight'||e.key==='d')tune(1);
+ else if((e.key==='e'||e.key==='E')&&S.screen==='combat')endTurn();
+ else if(S.screen==='combat'&&/^[1-9]$/.test(e.key)){const i=+e.key-1;if(i<S.combat.hand.length)playCard(i)}
+});
+// ---------- boot + screenshot states ----------
+newRun();
+const shot=new URLSearchParams(location.search).get('shot');
+if(shot==='cover'){S.screen='combat';S.floor=3;S.hp=58;S.gold=94;S.relics=[RELICS[2]];
+ startCombat('wraith');S.combat.foes=[mkFoe('wraith',1.15),mkFoe('hound',1.0)];S.combat.foes.forEach(planIntent);
+ S.combat.hand=['anthem','bassline','request','hum','encore'];S.combat.block=8;S.band=1;
+ log('Caller Request — resonant!');log('Feedback Wraith hits for 9.');}
+else if(shot==='map'){S.screen='map';S.floor=3;
+ S.map[0][0].done=true;S.map[1][0].done=true;S.map[2][1].done=true;S.node=S.map[2][1];S.hp=54;S.gold=112;S.deck.push('anthem','bassline');}
+else if(shot==='boss'){S.screen='combat';S.floor=8;S.hp=41;S.gold=37;S.relics=[RELICS[0],RELICS[3]];
+ startCombat('boss');S.combat.foes[0].hp=96;S.combat.hand=['subwoofer','lullaby','pirate','weather','signoff'];
+ S.combat.block=12;S.band=0;log('THE DAWN STATIC is tuning YOU.');}
+else if(shot==='reward'){S.screen='reward';S.floor=4;S.hp=63;
+ S.reward={choices:['anthem','overdrive','slowjam'],gold:23,relic:RELICS[3]};}
+function frame(ts){S.t=ts/1000;draw();requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+
+</script>
+</body></html>
