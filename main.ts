@@ -1,12 +1,19 @@
-// A working best-game-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Block Dodger, a
-// plain 2D canvas game where a paddle dodges falling blocks and catches coins, with a title screen,
-// score, lives and levels, game over and restart, flat colours and no sound. Build your own game
-// (any genre, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// Static Midnight — entrypoint (Node 22, standard library only).
+//
+// The game itself is the single self-contained page at game/index.html: a roguelike
+// deckbuilder where you are the last midnight radio host. You tune a vertical dial to
+// each card's frequency — on-band plays gain RESONANCE (+50% effect, draw 1), off-band
+// plays bite back with static — then climb tonight's schedule of rooms, drafting cards
+// and relics, until the final fight against THE DAWN STATIC before sunrise. Controls
+// live in that page: mouse/touch, keys 1-9 to play cards, arrow keys to tune the dial,
+// E to end the turn. It loads offline in a desktop browser with no network requests.
+//
+// This file does not contain the game logic; it hands the game in. It verifies that
+// game/index.html is present beside it, copies game/ and screenshots/ to /output, and
+// writes /output/dossier.json (the summary the judge reads) with the vendored make.fun
+// library. The constants and describeStaticMidnight() below are the single source of
+// truth for the title/version this entrypoint reports, so the handoff log line always
+// names the same build the README describes.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
@@ -19,11 +26,35 @@ import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
 
+export const GAME_TITLE = 'Static Midnight';
+export const GAME_VERSION = '1.0.0';
+export const GAME_GENRE = 'roguelike deckbuilder';
+export const GAME_DIR_NAME = 'game';
+export const GAME_ENTRY_PATH = 'game/index.html';
+export const GAME_BOSS = 'THE DAWN STATIC';
+
+/** One-line description of the build this entrypoint hands in (see game/index.html). */
+export function describeStaticMidnight(): string {
+  return (
+    `${GAME_TITLE} v${GAME_VERSION} (${GAME_GENRE}): tune the dial for RESONANCE, ` +
+    `draft cards and relics room by room, and face ${GAME_BOSS} before sunrise — ` +
+    `playable offline from ${GAME_ENTRY_PATH}.`
+  );
+}
+
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
+// Fail loudly, before copying anything, if the page this entrypoint exists to hand in
+// is not where the layout promises it is — a dossier built around a missing or moved
+// index.html would only be refused later, with a less obvious message.
+if (!existsSync(join(here, GAME_ENTRY_PATH))) {
+  throw new Error(`${GAME_TITLE}: ${GAME_ENTRY_PATH} not found beside main.ts; nothing to hand in.`);
+}
+console.log(describeStaticMidnight());
+
 mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
+cpSync(join(here, GAME_DIR_NAME), join(out, GAME_DIR_NAME), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 
